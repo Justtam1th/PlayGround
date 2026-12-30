@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0d0a09" />
+  <title>KUROGANE — Blade of the Black Iron</title>
+  <link rel="stylesheet" href="./src/style.css" />
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "./vendor/three/three.module.js",
+      "three/addons/": "./vendor/three/addons/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <canvas id="game-canvas"></canvas>
+
+    <!-- Screen-space effects -->
+    <div id="fx-grade"></div>
+    <div id="fx-damage"></div>
+    <div id="fx-speed"></div>
+    <div id="fx-heal"></div>
+
+    <!-- World-anchored UI -->
+    <div id="world-ui" aria-hidden="true">
+      <div id="enemy-bars"></div>
+      <div id="float-texts"></div>
+      <div id="lock-reticle" class="hidden"><span class="lock-diamond"></span><span class="lock-label">封</span></div>
+      <div id="boss-tag" class="hidden"></div>
+    </div>
+
+    <!-- HUD -->
+    <div id="hud" class="hidden">
+      <div id="objective">
+        <div class="obj-chapter"><span id="obj-chapter">CHAPTER I</span><span class="obj-rule"></span><span class="obj-kanji" id="obj-kanji">参道</span></div>
+        <div class="obj-title-jp" id="obj-title-jp">山道</div>
+        <div class="obj-text" id="obj-text">Descend the mountain path to the town gate.</div>
+        <div class="obj-progress" id="obj-progress"></div>
+      </div>
+
+      <div id="boss-bar" class="hidden">
+        <div class="boss-top">
+          <span class="boss-kanji">鬼将</span>
+          <span id="boss-name">ONI-GENERAL KUROGANE</span>
+          <span id="boss-phase">PHASE I</span>
+        </div>
+        <div class="boss-track">
+          <div id="boss-lag"></div>
+          <div id="boss-fill"></div>
+          <div class="boss-midmark"></div>
+        </div>
+        <div class="boss-sub" id="boss-sub">黒鉄院 ・ Lord of the Ember Gate</div>
+      </div>
+
+      <div id="minimap-wrap">
+        <canvas id="minimap" width="220" height="220"></canvas>
+        <div class="minimap-title">黒鉄町</div>
+        <div class="minimap-n">北</div>
+      </div>
+
+      <div id="combo" class="hidden">
+        <div class="combo-num" id="combo-num">0</div>
+        <div class="combo-label">HIT COMBO</div>
+        <div class="combo-rank" id="combo-rank"></div>
+      </div>
+
+      <div id="vitals">
+        <div class="vitals-head">
+          <span class="v-kanji">浪人</span>
+          <span class="v-name">RONIN</span>
+          <span class="v-sep">◆</span>
+          <span class="v-weapon">KAZEKIRI ・ 風切</span>
+        </div>
+        <div class="vrow hp">
+          <span class="vlabel">命</span>
+          <div class="vtrack"><div id="hp-lag"></div><div id="hp-fill"></div></div>
+          <span class="vnum" id="hp-num">120</span>
+        </div>
+        <div class="vrow st">
+          <span class="vlabel">力</span>
+          <div class="vtrack"><div id="st-fill"></div></div>
+        </div>
+        <div class="vrow ki">
+          <span class="vlabel">気</span>
+          <div class="vtrack"><div id="ki-fill"></div></div>
+          <span class="vnum ki-num" id="ki-num">0%</span>
+        </div>
+        <div class="vrow extras">
+          <div id="elixirs" title="Elixirs (E)"></div>
+          <div class="stance-chip" id="stance-chip">COMBO 0</div>
+        </div>
+      </div>
+
+      <div id="abilities">
+        <div class="ability" id="ab-special">
+          <span class="ab-key">Q</span>
+          <span class="ab-body"><b>IAI WHIRLWIND</b><i>奥義・旋風斬</i></span>
+          <span class="ab-state" id="ab-special-state">0%</span>
+        </div>
+        <div class="ability" id="ab-heal">
+          <span class="ab-key">E</span>
+          <span class="ab-body"><b>ELIXIR</b><i>霊薬</i></span>
+          <span class="ab-state" id="ab-heal-state">×3</span>
+        </div>
+        <div class="ability" id="ab-dodge">
+          <span class="ab-key">SPACE</span>
+          <span class="ab-body"><b>LIGHTNING STEP</b><i>瞬歩</i></span>
+          <span class="ab-state" id="ab-dodge-state">READY</span>
+        </div>
+        <div class="ability" id="ab-lock">
+          <span class="ab-key">TAB</span>
+          <span class="ab-body"><b>LOCK ON</b><i>眼</i></span>
+        </div>
+      </div>
+
+      <div id="keyhint">WASD move · Mouse look · LMB / J attack · RMB / K heavy · SPACE dodge · Q whirlwind · E elixir · TAB lock · ESC pause</div>
+      <div id="hint-card" class="hidden"></div>
+      <div id="stage-card" class="hidden">
+        <div class="stage-kanji" id="stage-kanji">黒鉄町</div>
+        <div class="stage-name" id="stage-name">KUROGANE-MACHI</div>
+        <div class="stage-sub" id="stage-sub">The Gate of Black Iron</div>
+      </div>
+      <div id="status-banner" class="hidden"></div>
+    </div>
+
+    <!-- Touch controls -->
+    <div id="touch-ui" class="hidden">
+      <div id="joystick"><div id="joystick-ring"></div><div id="joystick-knob"></div></div>
+      <div id="touch-buttons">
+        <button class="tbtn small" data-act="heavy" aria-label="Heavy attack"><span>重</span></button>
+        <button class="tbtn small" data-act="special" aria-label="Whirlwind"><span>奥</span></button>
+        <button class="tbtn small" data-act="heal" aria-label="Elixir"><span>薬</span></button>
+        <button class="tbtn small" data-act="lock" aria-label="Lock on"><span>眼</span></button>
+        <button class="tbtn med" data-act="dodge" aria-label="Dodge"><span>避</span></button>
+        <button class="tbtn big" data-act="attack" aria-label="Attack"><span>斬</span></button>
+      </div>
+    </div>
+
+    <!-- Title -->
+    <section id="screen-title" class="screen">
+      <div class="title-vignette"></div>
+      <div class="title-inner">
+        <div class="title-kicker"><span class="k-line"></span>A DUSK-LIT TALE OF STEEL &amp; SHADOW<span class="k-line"></span></div>
+        <h1 class="title-main">
+          <span class="title-jp">黒鉄</span>
+          <span class="title-en">KUROGANE</span>
+        </h1>
+        <div class="title-sub">BLADE OF THE BLACK IRON</div>
+        <p class="title-lore">
+          Dusk bleeds over the mountain pass. The Shadow Clan has seized the walled town of Kurogane-machi,
+          and behind its black gates waits <b>Oni-General Kurogane</b>, twin axes wreathed in embers.
+          Descend the path. Break the shinobi. Take his head.
+        </p>
+        <div class="title-actions">
+          <button id="btn-start" class="btn primary" disabled><span class="btn-mark">⚔</span><span id="btn-start-label">FORGING THE WORLD…</span></button>
+        </div>
+        <div class="title-controls">
+          <div class="tc-col">
+            <div><kbd>W A S D</kbd><span>Move</span></div>
+            <div><kbd>MOUSE</kbd><span>Look / Aim</span></div>
+            <div><kbd>LMB</kbd><kbd>J</kbd><span>Katana combo</span></div>
+            <div><kbd>RMB</kbd><kbd>K</kbd><span>Heavy cleave</span></div>
+          </div>
+          <div class="tc-col">
+            <div><kbd>SPACE</kbd><span>Lightning step (i-frames)</span></div>
+            <div><kbd>Q</kbd><span>Iai Whirlwind — needs full 気</span></div>
+            <div><kbd>E</kbd><span>Elixir</span></div>
+            <div><kbd>TAB</kbd><kbd>SHIFT</kbd><span>Lock on · Sprint</span></div>
+          </div>
+        </div>
+        <div class="title-foot">On touch devices: left stick to move, drag the right side to look, 斬 to strike, 避 to dodge, 重 heavy, 奥 whirlwind, 薬 elixir.</div>
+      </div>
+    </section>
+
+    <!-- Pause -->
+    <section id="screen-pause" class="screen hidden">
+      <div class="panel">
+        <div class="panel-kicker">一時停止</div>
+        <h2 class="panel-title">PAUSED</h2>
+        <div class="panel-rule"></div>
+        <div class="pause-controls">
+          <div><kbd>W A S D</kbd><span>Move</span></div>
+          <div><kbd>MOUSE</kbd><span>Look</span></div>
+          <div><kbd>LMB / J</kbd><span>Light attack combo</span></div>
+          <div><kbd>RMB / K</kbd><span>Heavy cleave</span></div>
+          <div><kbd>SPACE</kbd><span>Dodge</span></div>
+          <div><kbd>SHIFT</kbd><span>Sprint</span></div>
+          <div><kbd>Q</kbd><span>Iai Whirlwind (full 気)</span></div>
+          <div><kbd>E</kbd><span>Elixir</span></div>
+          <div><kbd>TAB / T</kbd><span>Lock on</span></div>
+          <div><kbd>M</kbd><span>Mute audio</span></div>
+        </div>
+        <div class="panel-actions">
+          <button id="btn-resume" class="btn primary">RESUME</button>
+          <button id="btn-restart-pause" class="btn ghost">RESTART RUN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Defeat -->
+    <section id="screen-defeat" class="screen hidden">
+      <div class="panel defeat">
+        <div class="panel-kicker">散華</div>
+        <h2 class="panel-title">YOU HAVE FALLEN</h2>
+        <div class="panel-rule"></div>
+        <p class="panel-text" id="defeat-text">The ronin's blade slips from his hand. But a samurai's oath does not end at death.</p>
+        <div class="panel-actions">
+          <button id="btn-retry" class="btn primary">RISE AT CHECKPOINT</button>
+          <button id="btn-restart-defeat" class="btn ghost">RESTART RUN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Victory -->
+    <section id="screen-victory" class="screen hidden">
+      <div class="panel victory">
+        <div class="panel-kicker">勝利</div>
+        <h2 class="panel-title">THE EMBER GATE IS SILENT</h2>
+        <div class="panel-rule"></div>
+        <p class="panel-text">Oni-General Kurogane falls. As the last embers gutter out beneath the black keep, dawn breaks over Kurogane-machi.</p>
+        <div class="stats" id="victory-stats"></div>
+        <div class="panel-actions">
+          <button id="btn-again" class="btn primary">WALK THE PATH AGAIN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Loading -->
+    <div id="loading">
+      <div class="loading-inner">
+        <div class="loading-kanji">黒鉄</div>
+        <div class="loading-title">KUROGANE</div>
+        <div class="loading-bar"><div id="loading-fill"></div></div>
+        <div class="loading-text" id="loading-text">Lighting the lanterns…</div>
+      </div>
+    </div>
+
+    <div id="toast" class="hidden"></div>
+    <div id="rotate-hint" class="hidden">Rotate to landscape for the best experience</div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
