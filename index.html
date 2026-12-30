@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#080d13" />
+  <title>NEON DISTRICT — Open City</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800;900&family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css" />
+  <script type="importmap">
+    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+  </script>
+</head>
+<body>
+  <main id="game-shell">
+    <canvas id="world" aria-label="Neon District 3D game world"></canvas>
+    <div class="vignette"></div>
+    <header class="topbar">
+      <div class="brand"><span class="brand-mark">N</span><div><strong>NEON<span> DISTRICT</span></strong><small>LOS SANTOS COUNTY · 02:17 AM</small></div></div>
+      <div class="top-center"><span class="live-dot"></span><span id="district-label">VESPUCCI CANALS</span><i> / </i><span id="weather-label">COASTAL MIST</span></div>
+      <div class="top-right"><span class="wanted-label">WANTED</span><div class="stars" id="stars">◇ ◇ ◇ ◇ ◇</div><span class="heat-indicator">●</span></div>
+    </header>
+    <section class="mission-card" id="mission-card">
+      <div class="mission-kicker"><span class="mission-icon">◈</span> CURRENT OBJECTIVE <span class="mission-line"></span></div>
+      <h1 id="mission-title">A CLEAN GETAWAY</h1>
+      <p id="mission-copy">Get to the car. Lose the heat. Leave no witnesses.</p>
+      <div class="mission-progress"><span id="mission-progress"></span></div>
+      <div class="mission-footer"><span id="mission-step">01 <i>/</i> 03</span><span id="objective-hint">REACH THE VEHICLE <b>→</b></span></div>
+    </section>
+    <div class="location-pill"><span class="pin">⌖</span><div><b id="location-name">VESPUCCI BEACH</b><small>WEST LOS SANTOS</small></div></div>
+    <aside class="right-stack">
+      <div class="map-frame"><div class="map-title"><span>LOCAL AREA</span><span class="map-north">N ↑</span></div><canvas id="minimap" width="220" height="220"></canvas><div class="map-coords">34°00'16.8"N&nbsp; 118°29'01.2"W</div></div>
+      <div class="radio-card"><div class="radio-eq"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div><div><small>RADIO LOS SANTOS</small><b>AFTER HOURS <i>FM 97.8</i></b></div><span class="radio-play">Ⅱ</span></div>
+    </aside>
+    <footer class="bottom-bar">
+      <div class="player-status"><div class="avatar-mark">V</div><div class="status-copy"><b>VINCENT “V” MORENO</b><small>STREET LEVEL · RANK 08</small></div><div class="stat-bars"><div class="bar-label">HP <span id="hp-text">100</span></div><div class="bar-track"><span id="hp-bar" class="hp"></span></div><div class="bar-label">STAMINA</div><div class="bar-track"><span id="stamina-bar" class="stamina"></span></div></div></div>
+      <div class="controls-hint"><span class="key">W A S D</span> MOVE <span class="key">SHIFT</span> SPRINT <span class="key">E</span> ENTER / EXIT <span class="key">CLICK</span> FIRE <span class="key">R</span> RELOAD</div>
+      <div class="weapon"><div class="weapon-label"><span>WEAPON</span><span>9MM</span></div><b>COMPACT <em>PISTOL</em></b><div class="ammo"><strong id="ammo-count">12</strong><span>/</span><span id="reserve-count">60</span><i>▰ ▰ ▰ ▰ ▰ ▰ ▰ ▰ ▰ ▰ ▰ ▰</i></div></div>
+    </footer>
+    <div id="toast" class="toast"></div>
+    <div id="crosshair" class="crosshair"><i></i><i></i><i></i><i></i><b></b></div>
+    <div id="interact-prompt" class="interact-prompt"><kbd>E</kbd><span>GET IN</span></div>
+    <div id="damage-flash"></div>
+    <div id="start-screen" class="start-screen">
+      <div class="start-grain"></div><div class="start-content">
+        <div class="start-overline"><span></span> A LIVING CITY · AN OPEN WORLD <span></span></div>
+        <div class="title-lockup"><div class="title-small">WELCOME TO</div><div class="title-main">NEON<br><i>DISTRICT</i></div><div class="title-location">LOS SANTOS <b>—</b> 1998</div></div>
+        <p class="start-blurb">The city doesn't sleep. Neither do its ghosts.<br>One last score. One way out.</p>
+        <button id="start-button"><span>ENTER THE CITY</span><b>↗</b></button>
+        <div class="start-note">BEST PLAYED WITH SOUND <span>·</span> DESKTOP & MOBILE</div>
+      </div>
+      <div class="start-bottom"><span>NEON DISTRICT <i>OPEN WORLD PROTOTYPE</i></span><span>01 / 01</span></div>
+    </div>
+    <div class="mobile-controls" id="mobile-controls">
+      <div class="touch-pad"><button data-key="w">▲</button><div><button data-key="a">◀</button><button data-key="s">▼</button><button data-key="d">▶</button></div></div>
+      <div class="touch-actions"><button data-action="fire">FIRE</button><button data-action="enter">ENTER</button><button data-action="sprint">RUN</button></div>
+    </div>
+    <div id="loading" class="loading"><span class="loader"></span> BUILDING THE CITY...</div>
+  </main>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
