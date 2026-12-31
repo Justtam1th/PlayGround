@@ -322,14 +322,14 @@ export class TrafficCar {
     if (this.x > this.limit) this.x = -this.limit
     if (this.x < -this.limit) this.x = this.limit
 
-    // Ease off if the player is directly ahead in the lane
+    // Ease off and come to a full stop if the player is directly ahead in the lane
     let slow = 1
     if (playerPos) {
       const dx = playerPos.x - this.x, dz = playerPos.z - this.z
       const fx = Math.sin(this.heading), fz = Math.cos(this.heading)
       const ahead = dx * fx + dz * fz
       const side = Math.abs(dx * -Math.cos(this.heading) + dz * Math.sin(this.heading))
-      if (ahead > 1 && ahead < 11 && side < 2.4) slow = clamp((ahead - 2) / 9, 0.05, 1)
+      if (ahead > 0 && ahead < 12.5 && side < 2.6) slow = clamp((ahead - 2.5) / 8.5, 0, 1)
     }
     const move = step * slow
     if (this.axis === 'z') this.z += move - step; else this.x += move - step

@@ -49,114 +49,146 @@ export function poissonDisk({ x0, x1, z0, z1, minDist, tries = 30, rng = Math.ra
   return pts
 }
 
-// L-system rewrite: X -> F[+X][-X][&X] (stochastic branch variant), F -> FF.
-// The resulting turtle path is converted into tapered bark tubes and terminal leaf nodes.
-function generateLSystemTree(seed, { iterations = 4, baseLen = 1.25, baseRadius = 0.26, angle = 0.5, decay = 0.72 } = {}) {
+// Recursive branching tree generator. A tapered, gently leaning trunk carries
+// tiers of primary branches (golden-angle phyllotaxis) that fork into secondary
+// branches and terminal twigs. The resulting bark tubes and leaf cluster tips
+// are shared across instanced trees.
+export function generateLSystemTree(seed, { height = 4.6, baseRadius = 0.3, tiers = 8, crown = 1.0 } = {}) {
   const rng = mulberry32(seed)
-  let str = 'X'
-  for (let it = 0; it < iterations; it++) {
-    let out = ''
-    for (const ch of str) {
-      if (ch === 'X') {
-        const r = rng()
-        if (r < 0.36) out += 'F[+X][-X][&X]'
-        else if (r < 0.68) out += 'F[+X][&X][/X]'
-        else if (r < 0.9) out += 'F[-X][&X][+X]'
-        else out += 'F[+X][\\X]' // occasional sparse branch
-      } else if (ch === 'F') {
-        out += 'FF'
-      } else out += ch
-    }
-    str = out
-  }
-
   const segments = []
   const tips = []
-  const q = new THREE.Quaternion()
   const up = new THREE.Vector3(0, 1, 0)
-  const stack = []
-  let pos = new THREE.Vector3(0, 0, 0)
-  let dir = new THREE.Vector3(0, 1, 0)
-  let depth = 0
-
-  const rotateWorldY = (ang) => { dir.applyAxisAngle(up, ang) }
-  const rotatePitch = (ang) => {
-    // pitch around axis perpendicular to heading and world up
-    const axis = new THREE.Vector3().crossVectors(dir, up)
-    if (axis.lengthSq() < 1e-5) axis.set(1, 0, 0)
-    axis.normalize()
-    dir.applyAxisAngle(axis, ang)
-  }
-  const rotateRoll = (ang) => {
-    const axis = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0, 0, 1)).normalize()
-    dir.applyAxisAngle(axis, ang)
+  const addSeg = (a, b, r0, r1, radial) => {
+    segments.push(tubeBetween(a.clone(), b.clone(), r0, r1, radial, 1))
   }
 
-  for (const ch of str) {
-    switch (ch) {
-      case 'F': {
-        const len = baseLen * Math.pow(decay, depth) * (0.85 + rng() * 0.3)
-        const newPos = pos.clone().addScaledVector(dir, len)
-        const startR = Math.max(0.022, baseRadius * Math.pow(0.62, depth))
-        const endR = Math.max(0.016, startR * 0.72)
-        segments.push(tubeBetween(pos.clone(), newPos.clone(), startR, endR, 6, 1))
-        pos = newPos
-        break
+  // ── Trunk: stacked slightly bent sections with a flared base ──
+  const trunkH = height * (1.24 + rng() * 0.14)
+  const sections = 5
+  let p = new THREE.Vector3(0, 0, 0)
+  const leanAz = rng() * Math.PI * 2
+  const lean = 0.035 + rng() * 0.05
+  const trunkPts = [p.clone()]
+  for (let i = 0; i < sections; i++) {
+    const t = (i + 1) / sections
+    const d = new THREE.Vector3(
+      Math.cos(leanAz) * lean + Math.sin(t * 3.1 + seed) * 0.035,
+      1,
+      Math.sin(leanAz) * lean + Math.cos(t * 2.7 + seed) * 0.035
+    ).normalize()
+    const np = p.clone().addScaledVector(d, trunkH / sections)
+    const r0 = baseRadius * (1.38 - 0.68 * (i / sections)) * (i === 0 ? 1.16 : 1)
+    const r1 = baseRadius * (1.38 - 0.68 * ((i + 1) / sections))
+    addSeg(p, np, r0, r1, 8)
+    trunkPts.push(np.clone())
+    p = np
+  }
+  tips.push({ pos: p.clone().add(new THREE.Vector3(0, 0.22, 0)), dir: up.clone(), depth: 2 })
+
+  // ── Recursive branch growth ──
+  const growBranch = (start, dir, len, rad, depth, maxDepth) => {
+    const pieces = depth <= 1 ? 2 : 1
+    let pos = start.clone()
+    let d = dir.clone().normalize()
+    let r = rad
+    for (let s = 0; s < pieces; s++) {
+      const bend = new THREE.Vector3(
+        (rng() - 0.5) * 0.45,
+        depth >= 2 ? -0.08 : 0.02 + (rng() - 0.5) * 0.18,
+        (rng() - 0.5) * 0.45
+      )
+      d.add(bend).normalize()
+      if (d.y < 0.02) d.y = 0.02
+      const np = pos.clone().addScaledVector(d, len / pieces)
+      const nr = r * (s === pieces - 1 ? 0.78 : 0.9)
+      addSeg(pos, np, r, nr, depth === 1 ? 6 : 5)
+      pos = np; r = nr
+    }
+    if (depth >= maxDepth) {
+      tips.push({ pos: pos.clone(), dir: d.clone(), depth })
+      // Terminal twigs fan out around each tip to fill the canopy.
+      const twigN = 2 + (rng() < 0.35 ? 1 : 0)
+      for (let k = 0; k < twigN; k++) {
+        const td = new THREE.Vector3(
+          d.x + (rng() - 0.5) * 1.2,
+          d.y + 0.25 + rng() * 0.4,
+          d.z + (rng() - 0.5) * 1.2
+        ).normalize()
+        const tp = pos.clone().addScaledVector(td, 0.3 + rng() * 0.34)
+        addSeg(pos, tp, Math.max(0.014, r * 0.65), 0.012, 4)
+        tips.push({ pos: tp, dir: td, depth: depth + 1 })
       }
-      case 'X': {
-        if (depth >= iterations - 1 || stack.length >= iterations) {
-          tips.push({ pos: pos.clone(), dir: dir.clone(), depth })
-        }
-        break
-      }
-      case '+': rotateWorldY(angle * (0.65 + rng() * 0.7)); break
-      case '-': rotateWorldY(-angle * (0.65 + rng() * 0.7)); break
-      case '&': rotatePitch(angle * (0.65 + rng() * 0.6)); break
-      case '^': rotatePitch(-angle * (0.65 + rng() * 0.6)); break
-      case '/': rotateRoll(angle * (0.6 + rng() * 0.5)); break
-      case '\\': rotateRoll(-angle * (0.6 + rng() * 0.5)); break
-      case '[':
-        stack.push({ pos: pos.clone(), dir: dir.clone() })
-        depth++
-        break
-      case ']': {
-        const s = stack.pop()
-        if (s) { pos = s.pos; dir = s.dir }
-        depth = Math.max(0, depth - 1)
-        break
-      }
+      return
+    }
+    const forks = (depth === 1 ? rng() < 0.5 : rng() < 0.28) ? 3 : 2
+    const az0 = rng() * Math.PI * 2
+    for (let k = 0; k < forks; k++) {
+      const az = az0 + (k / forks) * Math.PI * 2 + (rng() - 0.5) * 0.8
+      const side = new THREE.Vector3(Math.cos(az), 0, Math.sin(az))
+      const out = (0.55 + rng() * 0.4) * (depth === 1 ? 0.78 : 1.0)
+      const cd = d.clone().multiplyScalar(0.5).addScaledVector(side, out)
+      cd.y += 0.22 + rng() * 0.32
+      if (cd.y < 0.06) cd.y = 0.06
+      cd.normalize()
+      growBranch(pos, cd, len * (0.58 + rng() * 0.16), r * (0.6 + rng() * 0.1), depth + 1, maxDepth)
+    }
+    // Occasional side tip partway along the branch for inner-crown volume.
+    if (rng() < 0.45) tips.push({ pos: pos.clone(), dir: d.clone(), depth })
+  }
+
+  // ── Primary branch tiers along the upper ~62% of the trunk ──
+  const branchStart = 0.38
+  for (let i = 0; i < tiers; i++) {
+    const t = branchStart + (1 - branchStart) * (i / Math.max(1, tiers - 1))
+    const sampleTrunk = (tt) => {
+      const f = Math.min(sections, tt * sections)
+      const idx = Math.floor(f)
+      return trunkPts[idx].clone().lerp(trunkPts[Math.min(sections, idx + 1)], f - idx)
+    }
+    const az = i * 2.39996 + rng() * 0.5
+    const upness = 0.32 + t * 0.55
+    const horiz = 1.05 - upness * 0.55
+    const dir = new THREE.Vector3(Math.cos(az) * horiz, upness, Math.sin(az) * horiz).normalize()
+    const len = (1.55 + (1 - t) * 1.45 + rng() * 0.45) * crown
+    const rad = baseRadius * (0.46 - 0.2 * t) * (0.9 + rng() * 0.2)
+    growBranch(sampleTrunk(t), dir, len, rad, 1, 3)
+    // Secondary, shorter branch lower on the same tier for extra fullness.
+    if (i % 2 === 0 || rng() < 0.45) {
+      const az2 = az + 2.0 + rng() * 0.9
+      const t2 = Math.min(0.98, t + 0.07)
+      const h2 = 0.7 - t2 * 0.32
+      const dir2 = new THREE.Vector3(Math.cos(az2) * h2, 0.5 + t2 * 0.45, Math.sin(az2) * h2).normalize()
+      growBranch(sampleTrunk(t2), dir2, len * (0.62 + rng() * 0.16), rad * 0.7, 2, 3)
     }
   }
-  // Make sure even a stub has leaves near crown
-  if (!tips.length) tips.push({ pos: pos.clone(), dir: dir.clone(), depth })
   return { segments, tips }
 }
 
 const LEAF_PALETTES = {
-  autumn: [0xd27a25, 0xe3a534, 0xb65a1e, 0xc94525, 0xe8bf4d, 0x8f6a25, 0x9b4a1b],
-  amber: [0xe0a032, 0xf0c04e, 0xc57a24, 0xa85a1e, 0xd9b24a, 0x7d6a2b],
-  crimson: [0xb43225, 0xd0522a, 0x8f2c22, 0xdd7a2c, 0xc9983b, 0x6e3a23],
-  mixed: [0xcf812c, 0xe0ac3e, 0xb75c22, 0xb93828, 0x5d6b2c, 0x7a7a2c],
+  autumn: [0xe08a30, 0xf2b544, 0xc96a24, 0xd8542c, 0xf5cf62, 0xa87d32, 0xb85a24],
+  amber: [0xedb244, 0xf8d266, 0xd98a30, 0xbd6a26, 0xecc45c, 0x9a8236],
+  crimson: [0xc94432, 0xe06232, 0xa63628, 0xe88a35, 0xd9aa45, 0x8a4a2a],
+  mixed: [0xdd9434, 0xedbd4c, 0xc96a26, 0xcb4430, 0x74833a, 0x91923a],
 }
 
 export function buildVegetation(scene, textures, { parkCenter, parkHalf = 20.5, planterSpots = [] }) {
   const rng = mulberry32(20261031)
   const treeVariants = [
-    generateLSystemTree(11, { iterations: 4, baseLen: 1.15, baseRadius: 0.27, angle: 0.52 }),
-    generateLSystemTree(29, { iterations: 4, baseLen: 1.28, baseRadius: 0.24, angle: 0.46 }),
-    generateLSystemTree(47, { iterations: 4, baseLen: 1.05, baseRadius: 0.3, angle: 0.58 }),
+    generateLSystemTree(11, { height: 4.4, baseRadius: 0.3, tiers: 8, crown: 1.02 }),
+    generateLSystemTree(29, { height: 4.9, baseRadius: 0.28, tiers: 8, crown: 1.1 }),
+    generateLSystemTree(47, { height: 4.0, baseRadius: 0.33, tiers: 7, crown: 0.96 }),
   ]
   const variantGeos = treeVariants.map((v) => mergeGeometries(v.segments, false))
   const leafGeo = leafGeometry()
   // shift so leaf pivot is center-ish
-  transformGeometry(leafGeo, { pos: [-0.5, 0, 0], scale: [0.45, 1, 1] })
+  transformGeometry(leafGeo, { pos: [-0.5, 0, 0], scale: [0.6, 1, 1] })
 
   const barkMat = new THREE.MeshStandardMaterial({
     map: textures.bark.map, normalMap: textures.bark.normalMap, roughness: 0.92, metalness: 0.0, envMapIntensity: 0.35, color: 0x9b8878,
   })
   const leafMat = new THREE.MeshStandardMaterial({
     map: textures.leaf, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.72, metalness: 0.0,
-    color: 0xffffff, envMapIntensity: 0.35, emissive: 0x2a1a08, emissiveIntensity: 0.25,
+    color: 0xffffff, envMapIntensity: 0.75, emissive: 0x6b3a10, emissiveIntensity: 0.6,
   })
 
   const baseY = 0.16
@@ -178,7 +210,7 @@ export function buildVegetation(scene, textures, { parkCenter, parkHalf = 20.5, 
   })
   // Street planter trees in small square tree pits along the main avenue & cross street.
   planterSpots.forEach((p, i) => {
-    treeDefs.push({ x: p.x, z: p.z, y: 0.17, scale: 0.62 + rng() * 0.14, variant: (i + 1) % 3, palette: i % 2 ? 'amber' : 'mixed', rot: rng() * 6.28, particles: true, pit: true })
+    treeDefs.push({ x: p.x, z: p.z, y: 0.17, scale: 0.54 + rng() * 0.12, variant: (i + 1) % 3, palette: i % 2 ? 'amber' : 'mixed', rot: rng() * 6.28, particles: true, pit: true })
   })
 
   // Instanced bark per variant
@@ -209,16 +241,16 @@ export function buildVegetation(scene, textures, { parkCenter, parkHalf = 20.5, 
   const tipLine = new THREE.Vector3()
   const addLeaf = (origin, tip, scale, paletteName, rnd) => {
     const palette = LEAF_PALETTES[paletteName]
-    const count = 5 + Math.floor(rnd() * 4)
+    const count = 5 + Math.floor(rnd() * 3)
     for (let k = 0; k < count; k++) {
-      const a = rnd() * Math.PI * 2, rr = 0.08 + rnd() * 0.37
+      const a = rnd() * Math.PI * 2, rr = 0.08 + rnd() * 0.48
       dummy.position.set(
         origin.x + (tip.pos.x + Math.cos(a) * rr) * origin.scale,
-        origin.y + (tip.pos.y + (rnd() - 0.5) * 0.28) * origin.scale,
+        origin.y + (tip.pos.y + (rnd() - 0.5) * 0.62) * origin.scale,
         origin.z + (tip.pos.z + Math.sin(a) * rr) * origin.scale
       )
-      dummy.rotation.set(rnd() * 2.6 - 1.3 + 0.6, rnd() * 6.28, rnd() * 2.4 - 1.2)
-      const s = (0.34 + rnd() * 0.36) * origin.scale
+      dummy.rotation.set(rnd() * 2.4 - 1.2 + 0.85, rnd() * 6.28, rnd() * 2.4 - 1.2)
+      const s = (0.52 + rnd() * 0.5) * origin.scale
       dummy.scale.set(s * (0.75 + rnd() * 0.5), s, s)
       dummy.updateMatrix()
       leafMatrices.push(dummy.matrix.clone())
@@ -231,8 +263,9 @@ export function buildVegetation(scene, textures, { parkCenter, parkHalf = 20.5, 
     const v = treeVariants[t.variant]
     const r = mulberry32(900 + ti * 31)
     v.tips.forEach((tip) => addLeaf(t, tip, t.scale, t.palette, r))
-    // sparse interior fill cards
-    for (let k = 0; k < 36; k++) {
+    // sparse interior fill cards (also fills gaps along branches)
+    const fill = Math.min(70, Math.round(v.tips.length * 0.45))
+    for (let k = 0; k < fill; k++) {
       const tip = v.tips[Math.floor(r() * v.tips.length)]
       addLeaf(t, tip, t.scale, t.palette, r)
     }

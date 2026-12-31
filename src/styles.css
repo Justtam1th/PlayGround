@@ -316,6 +316,7 @@ body.touch .hud-topleft .loc-sub { display: none; }
   #subtitle { font-size: 12px; }
 }
 @media (max-width: 520px) {
+  .start-kicker { font-size: 10px; letter-spacing: 0.2em; }
   .hud-topcenter { top: calc(56px + var(--safe-t)); width: 72vw; }
   .hud-topright #hud-money { font-size: 23px; }
   .hud-bottomleft { width: 46vw; }

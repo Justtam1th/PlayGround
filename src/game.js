@@ -270,6 +270,10 @@ export class Game {
     p.char.anim.dead = false
     p.aiming = false; p.sprinting = false
     p.char.setGunVisible(true)
+    p.char.group.position.set(p.x, p.y, p.z)
+    p.char.group.rotation.y = p.yaw
+    p.char.group.updateMatrixWorld(true)
+    p.char.cloth?.reset()
     // Reset car
     this.heroCar.reset(CITY.carStart.x, CITY.carStart.z, CITY.carStart.heading)
     this.heroCar.engineOn = true
