@@ -9,8 +9,12 @@ import {
 } from './arch_landmarks.js';
 import {
   buildNobori, buildSakura, buildPine, buildCanopyInstances, buildGrass, buildBamboo,
-  buildRocks, createPetals, createEmbers, createWaypoint,
+  buildRocks, createPetals, createLeafParticles, createEmbers, createWaypoint,
 } from './nature.js';
+import {
+  HEIGHT_FOG, installHeightFog, buildVolumetricShafts, buildMistBanks,
+} from './atmosphere.js';
+import { createPond } from './water.js';
 
 export { WORLD, pathX, terrainHeight, groundHeight };
 
@@ -26,6 +30,11 @@ export function buildWorld(scene, renderer, mats) {
   const timeUniform = { value: 0 };
   const rng = mulberry32(20260);
   const sunDir = new THREE.Vector3(-0.52, 0.285, -0.80).normalize();
+
+  // Height fog is patched into every built-in material chunk; the scene's
+  // FogExp2 supplies the density/colour uniforms the patched chunk reads.
+  installHeightFog();
+  scene.fog = new THREE.FogExp2(HEIGHT_FOG.color, HEIGHT_FOG.density);
 
   const sky = createSky(scene, renderer, sunDir);
   const lights = createLighting(scene, sunDir);
@@ -278,6 +287,24 @@ export function buildWorld(scene, renderer, mats) {
     batch.consume(g); addCircle(lx, lz, 0.5);
   }
 
+  // courtyard koi pond — planar mirror reflections, ripples and sun glitter
+  const pond = createPond(scene, {
+    x: 16.2, z: -70.6, radius: 2.55, y: 0.14,
+    sunDir, sunColor: 0xffb066, deepColor: 0x061317, shallowColor: 0x183433,
+    fogColor: HEIGHT_FOG.color, reflectionScale: 0.5, throttle: 2,
+  });
+  {
+    const rim = new THREE.Group();
+    addMesh(rim, new THREE.TorusGeometry(2.7, 0.22, 6, 30), mats.stoneMoss, 16.2, 0.08, -70.6, Math.PI / 2, 0, 0);
+    for (let i = 0; i < 7; i++) {
+      const a = i * 0.9 + 0.3;
+      addMesh(rim, new THREE.IcosahedronGeometry(0.3 + (i % 3) * 0.07, 0), mats.stoneDark,
+        16.2 + Math.cos(a) * 2.98, 0.16, -70.6 + Math.sin(a) * 2.98, i * 0.4, i * 1.1, 0, 1.2, 0.75, 1.0);
+    }
+    batch.consume(rim);
+    addCircle(16.2, -70.6, 2.72);
+  }
+
   // banners (dynamic vertex-shader cloth)
   const flags = [
     // hilltop approach
@@ -330,8 +357,9 @@ export function buildWorld(scene, renderer, mats) {
   buildRocks(scene, 180);
   buildGrass(scene, timeUniform, 3100);
   buildBamboo(scene, 126);
-  const canopyStats = buildCanopyInstances(scene, blossoms, pinePads);
+  const canopyStats = buildCanopyInstances(scene, blossoms, pinePads, mats);
   const petals = createPetals(scene, mats, 340);
+  const leaves = createLeafParticles(scene, mats, 160);
   const embers = createEmbers(scene, mats, 130);
   const waypoint = createWaypoint(scene);
 
@@ -350,6 +378,23 @@ export function buildWorld(scene, renderer, mats) {
   addPoint(-9.6, 2.9, -62.5, 0xff7a32, 75, 22);   // brazier W
   addPoint(9.6, 2.9, -62.5, 0xff7a32, 75, 22);    // brazier E
   addPoint(0, 4.8, -70.0, 0xff6a2e, 55, 26);      // boss arena glow
+  addPoint(16.2, 2.2, -70.6, 0xffb070, 26, 12);   // koi pond spill light
+
+  /* ---------------------------------------------------------------- */
+  /*  VOLUMETRIC LIGHT + GROUND MIST                                   */
+  /* ---------------------------------------------------------------- */
+  const shafts = buildVolumetricShafts(scene, timeUniform, [
+    { x: 0, y: 6.4, z: 17.2, r: 2.6, h: 6.0, color: 0xffa050, i: 0.44, seed: 1.3 },
+    { x: 0, y: 4.7, z: 4.0, r: 2.1, h: 4.5, color: 0xff9c52, i: 0.34, seed: 2.1 },
+    { x: 0, y: 4.7, z: -15.0, r: 2.1, h: 4.5, color: 0xff9c52, i: 0.34, seed: 3.7 },
+    { x: 0, y: 4.7, z: -38.0, r: 2.1, h: 4.5, color: 0xff9c52, i: 0.34, seed: 4.9 },
+    { x: -9.6, y: 1.75, z: -62.5, r: 2.1, h: 1.75, color: 0xff7a32, i: 0.58, seed: 5.2 },
+    { x: 9.6, y: 1.75, z: -62.5, r: 2.1, h: 1.75, color: 0xff7a32, i: 0.58, seed: 6.4 },
+    { x: -9.6, y: 1.75, z: -75.5, r: 2.1, h: 1.75, color: 0xff7a32, i: 0.58, seed: 7.8 },
+    { x: 9.6, y: 1.75, z: -75.5, r: 2.1, h: 1.75, color: 0xff7a32, i: 0.58, seed: 8.3 },
+    { x: 16.2, y: 2.6, z: -70.6, r: 1.9, h: 2.5, color: 0xffb070, i: 0.24, seed: 9.4 },
+  ]);
+  const mist = buildMistBanks(scene, timeUniform);
 
   /* ---------------------------------------------------------------- */
   /*  FINALIZE STATIC BATCH                                            */
@@ -361,12 +406,15 @@ export function buildWorld(scene, renderer, mats) {
 
   const world = {
     colliders, spawnPos, sunDir, sky, lights, pointLights, timeUniform,
-    sakuraTrees, petals, embers, waypoint, stats: canopyStats,
+    sakuraTrees, petals, leaves, embers, waypoint, pond, shafts, mist, stats: canopyStats,
     update(dt, time, focus, camera) {
       timeUniform.value = time;
       sky.uniforms.uTime.value = time;
       petals.update(dt, time, focus);
+      leaves.update(dt, time, focus);
       embers.update(dt, time);
+      shafts.update(time);
+      pond.update(dt, time, camera, renderer, scene);
       if (camera) sky.sky.position.copy(camera.position);
       // keep sun shadow frustum centered around the action
       lights.sun.position.set(focus.x + sunDir.x * 95, focus.y + sunDir.y * 95 + 6, focus.z + sunDir.z * 95);

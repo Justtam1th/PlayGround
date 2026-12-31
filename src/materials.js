@@ -417,6 +417,164 @@ function makeStallStripeTex() {
 function makeOniMaskTex() { return canvasTexture(128, 128, (ctx, w, h) => { ctx.fillStyle = '#7a1e16'; ctx.fillRect(0, 0, w, h); }, { wrap: false }); }
 
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/*  Procedural PBR map baking: height/luma → tangent-space normal map  */
+/*  and micro-roughness map (no external image assets required).       */
+/* ------------------------------------------------------------------ */
+function noiseSampleCanvas(canvas, w, h) {
+  // returns a closure reading luminance [0..1] at pixel (ix, iy) with wrap
+  const ctx = canvas.getContext('2d');
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const sw = canvas.width, sh = canvas.height;
+  return (ix, iy) => {
+    const x = ((ix % sw) + sw) % sw, y = ((iy % sh) + sh) % sh;
+    const i = (y * sw + x) * 4;
+    return (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114) / 255;
+  };
+}
+
+function makeNormalMapFromTexture(tex, strength = 2.2, { blur = 0 } = {}) {
+  const src = tex.image;
+  const sw = src.width, sh = src.height;
+  const sample = noiseSampleCanvas(src, sw, sh);
+  const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(sw, sh);
+  const d = out.data;
+  const at = (x, y) => {
+    if (!blur) return sample(x, y);
+    let s = 0;
+    for (let dy = -blur; dy <= blur; dy++) for (let dx = -blur; dx <= blur; dx++) s += sample(x + dx, y + dy);
+    return s / ((blur * 2 + 1) * (blur * 2 + 1));
+  };
+  const sx = (strength * sw) / 256, sy = (strength * sh) / 256;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      // Sobel on luminance, wrap edges so maps tile seamlessly
+      const tl = at(x - 1, y - 1), t = at(x, y - 1), tr = at(x + 1, y - 1);
+      const l = at(x - 1, y), r = at(x + 1, y);
+      const bl = at(x - 1, y + 1), b = at(x, y + 1), br = at(x + 1, y + 1);
+      const gx = (tr + 2 * r + br) - (tl + 2 * l + bl);
+      const gy = (bl + 2 * b + br) - (tl + 2 * t + tr);
+      // note: canvas y grows downward; flip gy so +G points "up" in tangent space
+      let nx = -gx * sx, ny = gy * sy, nz = 1.0;
+      const inv = 1 / Math.hypot(nx, ny, nz);
+      nx *= inv; ny *= inv; nz *= inv;
+      const i = (y * sw + x) * 4;
+      d[i] = Math.round((nx * 0.5 + 0.5) * 255);
+      d[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      d[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.NoColorSpace;
+  map.anisotropy = tex.anisotropy || 4;
+  map.needsUpdate = true;
+  return map;
+}
+
+function makeRoughnessMapFromTexture(tex, { lo = 0.62, hi = 1.0, contrast = 1.4 } = {}) {
+  const src = tex.image;
+  const sw = src.width, sh = src.height;
+  const sample = noiseSampleCanvas(src, sw, sh);
+  const c = document.createElement('canvas'); c.width = sw; c.height = sh;
+  const ctx = c.getContext('2d');
+  const out = ctx.createImageData(sw, sh);
+  const d = out.data;
+  for (let y = 0; y < sh; y++) {
+    for (let x = 0; x < sw; x++) {
+      // local detail: difference between pixel and a blur reads as micro-relief
+      const v = sample(x, y);
+      const l = sample(x - 1, y), r = sample(x + 1, y), t = sample(x, y - 1), b = sample(x, y + 1);
+      const detail = Math.min(1, Math.abs(v - (l + r + t + b) * 0.25) * contrast * 4 + v * 0.5);
+      const g = Math.max(0, Math.min(1, lo + (hi - lo) * detail));
+      const i = (y * sw + x) * 4;
+      const val = Math.round(g * 255);
+      d[i] = val; d[i + 1] = val; d[i + 2] = val; d[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  const map = new THREE.CanvasTexture(c);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.colorSpace = THREE.NoColorSpace;
+  map.anisotropy = tex.anisotropy || 4;
+  map.needsUpdate = true;
+  return map;
+}
+
+function makeBlossomCardTex() {
+  return canvasTexture(256, 256, (ctx, w, h) => {
+    const rng = mulberry32(4711);
+    ctx.clearRect(0, 0, w, h);
+    const drawPetal = (cx, cy, r, rot, c1, c2) => {
+      for (let k = 0; k < 5; k++) {
+        const a = rot + (k / 5) * Math.PI * 2;
+        const px = cx + Math.cos(a) * r * 0.55, py = cy + Math.sin(a) * r * 0.55;
+        const g = ctx.createRadialGradient(px, py, 0, px, py, r * 0.72);
+        g.addColorStop(0, c1); g.addColorStop(0.72, c2); g.addColorStop(1, 'rgba(255,190,215,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.ellipse(px, py, r * 0.62, r * 0.42, a, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.fillStyle = 'rgba(185,60,100,0.85)';
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.12, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,225,150,0.85)';
+      for (let k = 0; k < 5; k++) { const a = rot + k * 1.26; ctx.beginPath(); ctx.arc(cx + Math.cos(a) * r * 0.2, cy + Math.sin(a) * r * 0.2, r * 0.045, 0, Math.PI * 2); ctx.fill(); }
+    };
+    const cols = [
+      ['rgba(255,236,243,0.95)', 'rgba(255,176,204,0.92)'],
+      ['rgba(255,224,236,0.95)', 'rgba(242,139,180,0.92)'],
+      ['rgba(255,246,248,0.95)', 'rgba(255,196,216,0.92)'],
+      ['rgba(255,212,229,0.95)', 'rgba(228,120,165,0.92)'],
+    ];
+    // blossom clusters: a few large puffs + small satellite flowers and buds
+    for (let i = 0; i < 24; i++) {
+      const cx = 42 + rng() * (w - 84), cy = 42 + rng() * (h - 84);
+      const r = 16 + rng() * 20;
+      const c = cols[Math.floor(rng() * cols.length)];
+      drawPetal(cx, cy, r, rng() * 6.28, c[0], c[1]);
+      if (rng() < 0.6) {
+        const a = rng() * 6.28, d = r * (1.2 + rng() * 0.7);
+        const c2 = cols[Math.floor(rng() * cols.length)];
+        drawPetal(cx + Math.cos(a) * d, cy + Math.sin(a) * d, r * 0.66, rng() * 6.28, c2[0], c2[1]);
+      }
+    }
+    for (let i = 0; i < 26; i++) {
+      const cx = 18 + rng() * (w - 36), cy = 18 + rng() * (h - 36);
+      const c = cols[Math.floor(rng() * cols.length)];
+      drawPetal(cx, cy, 7 + rng() * 9, rng() * 6.28, c[0], c[1]);
+    }
+  }, { wrap: false });
+}
+
+function makeLeafTex() {
+  return canvasTexture(128, 128, (ctx, w, h) => {
+    ctx.clearRect(0, 0, w, h);
+    // stylised maple / broad leaf silhouette with veins
+    ctx.translate(w / 2, h / 2); ctx.rotate(Math.PI / 4);
+    const g = ctx.createLinearGradient(-w * 0.3, -h * 0.3, w * 0.3, h * 0.3);
+    g.addColorStop(0, '#e7b25a'); g.addColorStop(0.5, '#c56b32'); g.addColorStop(1, '#8f3c22');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    const lobes = 5;
+    for (let i = 0; i < lobes * 2; i++) {
+      const a = (i / (lobes * 2)) * Math.PI * 2;
+      const r = i % 2 === 0 ? 52 : 22;
+      const x = Math.cos(a) * r, y = Math.sin(a) * r * 0.86;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.closePath(); ctx.fill();
+    ctx.strokeStyle = 'rgba(70,28,12,0.55)'; ctx.lineWidth = 2.4;
+    for (let k = 0; k < 5; k++) { const a = (k / 5) * Math.PI * 2; ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(Math.cos(a) * 42, Math.sin(a) * 36); ctx.stroke(); }
+    ctx.strokeStyle = 'rgba(50,20,8,0.8)'; ctx.lineWidth = 3.2;
+    ctx.beginPath(); ctx.moveTo(0, 26); ctx.lineTo(0, 60); ctx.stroke();
+  }, { wrap: false });
+}
+
+function makeSumiTex() { return canvasTexture(64, 64, (ctx, w, h) => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h); }, { wrap: false }); }
+
 /*  Material library                                                   */
 /* ------------------------------------------------------------------ */
 export function createMaterials(renderer) {
@@ -425,31 +583,53 @@ export function createMaterials(renderer) {
     roof: makeRoofTex(), plaster: makePlasterTex(), cobble: makeCobbleTex(), path: makePathTex(),
     wood: makeWoodTex(), shoji: makeShojiTex(), noise: makeNoiseTex(), cape: makeCapeTex(), bossCape: makeBossCapeTex(),
     petal: makePetalTex(), softDot: makeSoftDot(), glow: makeGlowTex(), slash: makeSlashTex(),
-    stall: makeStallStripeTex(), oni: makeOniMaskTex(),
+    stall: makeStallStripeTex(), oni: makeOniMaskTex(), blossomCard: makeBlossomCardTex(), leaf: makeLeafTex(),
+    sumi: makeSumiTex(),
   };
   tex.roof.anisotropy = aniso; tex.cobble.anisotropy = aniso; tex.path.anisotropy = aniso; tex.plaster.anisotropy = aniso;
+
+  // ---- bake procedural PBR map set (normal + roughness + AO) -------
+  const nrm = (t, s = 2.2, o = {}) => makeNormalMapFromTexture(t, s, o);
+  const rgh = (t, o = {}) => makeRoughnessMapFromTexture(t, o);
+  tex.nrmRoof = nrm(tex.roof, 2.8);
+  tex.nrmPlaster = nrm(tex.plaster, 1.5, { blur: 1 });
+  tex.nrmCobble = nrm(tex.cobble, 3.6);
+  tex.nrmPath = nrm(tex.path, 2.8);
+  tex.nrmWood = nrm(tex.wood, 2.0);
+  tex.nrmStone = nrm(tex.noise, 3.0);
+  tex.nrmBark = nrm(tex.noise, 3.6);
+  tex.rghRoof = rgh(tex.roof, { lo: 0.55, hi: 1.0 });
+  tex.rghCobble = rgh(tex.cobble, { lo: 0.6, hi: 1.0 });
+  tex.rghPath = rgh(tex.path, { lo: 0.68, hi: 1.0 });
+  tex.rghWood = rgh(tex.wood, { lo: 0.6, hi: 1.0 });
+  tex.rghStone = rgh(tex.noise, { lo: 0.62, hi: 1.0 });
+  tex.rghTerrain = rgh(tex.noise, { lo: 0.7, hi: 1.0 });
+  // ambient-occlusion style cavity map derived from the noise texture (for terrain)
+  tex.aoNoise = tex.rghStone;
 
   const std = (name, opts) => {
     const m = new THREE.MeshStandardMaterial(opts);
     m.name = name;
     return m;
   };
+  const nScale = (s) => new THREE.Vector2(s, s);
+  const pbr = (extra = {}) => ({ normalScale: nScale(1.0), ...extra });
 
   const mats = {
     /* architecture */
-    roof: std('roof', { map: tex.roof, color: 0xb9c6d8, roughness: 0.52, metalness: 0.32, side: THREE.DoubleSide, envMapIntensity: 0.65 }),
+    roof: std('roof', { map: tex.roof, color: 0xb9c6d8, roughness: 0.62, metalness: 0.32, side: THREE.DoubleSide, envMapIntensity: 0.65, normalMap: tex.nrmRoof, roughnessMap: tex.rghRoof, ...pbr({ normalScale: nScale(1.25) }) }),
     roofGold: std('roofGold', { color: 0xc89a45, roughness: 0.3, metalness: 1.0, envMapIntensity: 1.2, emissive: 0x2a1704, emissiveIntensity: 0.35 }),
-    plaster: std('plaster', { map: tex.plaster, color: 0xe7dcc8, roughness: 0.94, metalness: 0.0 }),
-    plasterShade: std('plasterShade', { map: tex.plaster, color: 0xa9a08e, roughness: 0.95 }),
-    woodDark: std('woodDark', { map: tex.wood, color: 0x5a4030, roughness: 0.82, metalness: 0.02 }),
-    woodBeam: std('woodBeam', { map: tex.wood, color: 0x3d2a1e, roughness: 0.78 }),
-    woodRed: std('woodRed', { map: tex.wood, color: 0xc14b2e, roughness: 0.6, metalness: 0.08 }),
-    woodLight: std('woodLight', { map: tex.wood, color: 0xb18a5e, roughness: 0.8 }),
-    stone: std('stone', { map: tex.noise, color: 0x9a958b, roughness: 0.96, metalness: 0 }),
-    stoneDark: std('stoneDark', { map: tex.noise, color: 0x655f57, roughness: 0.95, metalness: 0 }),
-    stoneMoss: std('stoneMoss', { map: tex.noise, color: 0x6f7a5e, roughness: 1 }),
-    cobble: std('cobble', { map: tex.cobble, color: 0xd5c8b8, roughness: 0.9, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
-    path: std('path', { map: tex.path, color: 0xdccbb4, roughness: 0.96, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }),
+    plaster: std('plaster', { map: tex.plaster, color: 0xe7dcc8, roughness: 0.94, metalness: 0.0, normalMap: tex.nrmPlaster, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(0.7) }) }),
+    plasterShade: std('plasterShade', { map: tex.plaster, color: 0xa9a08e, roughness: 0.95, normalMap: tex.nrmPlaster, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(0.7) }) }),
+    woodDark: std('woodDark', { map: tex.wood, color: 0x5a4030, roughness: 0.82, metalness: 0.02, normalMap: tex.nrmWood, roughnessMap: tex.rghWood, ...pbr({ normalScale: nScale(1.1) }) }),
+    woodBeam: std('woodBeam', { map: tex.wood, color: 0x3d2a1e, roughness: 0.78, normalMap: tex.nrmWood, roughnessMap: tex.rghWood, ...pbr({ normalScale: nScale(1.1) }) }),
+    woodRed: std('woodRed', { map: tex.wood, color: 0xc14b2e, roughness: 0.6, metalness: 0.08, normalMap: tex.nrmWood, roughnessMap: tex.rghWood, ...pbr({ normalScale: nScale(0.9) }) }),
+    woodLight: std('woodLight', { map: tex.wood, color: 0xb18a5e, roughness: 0.8, normalMap: tex.nrmWood, roughnessMap: tex.rghWood, ...pbr({ normalScale: nScale(1.0) }) }),
+    stone: std('stone', { map: tex.noise, color: 0x9a958b, roughness: 0.96, metalness: 0, normalMap: tex.nrmStone, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(1.2) }) }),
+    stoneDark: std('stoneDark', { map: tex.noise, color: 0x655f57, roughness: 0.95, metalness: 0, normalMap: tex.nrmStone, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(1.2) }) }),
+    stoneMoss: std('stoneMoss', { map: tex.noise, color: 0x6f7a5e, roughness: 1, normalMap: tex.nrmStone, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(1.3) }) }),
+    cobble: std('cobble', { map: tex.cobble, color: 0xd5c8b8, roughness: 0.9, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, normalMap: tex.nrmCobble, roughnessMap: tex.rghCobble, ...pbr({ normalScale: nScale(1.5) }) }),
+    path: std('path', { map: tex.path, color: 0xdccbb4, roughness: 0.96, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, normalMap: tex.nrmPath, roughnessMap: tex.rghPath, ...pbr({ normalScale: nScale(1.3) }) }),
     shoji: std('shoji', { map: tex.shoji, color: 0xffe4b8, emissive: 0xffa45a, emissiveMap: tex.shoji, emissiveIntensity: 1.65, roughness: 0.85 }),
     shojiDim: std('shojiDim', { map: tex.shoji, color: 0xc8a27a, emissive: 0xff9a4a, emissiveMap: tex.shoji, emissiveIntensity: 0.75, roughness: 0.9 }),
     windowDark: std('windowDark', { color: 0x17120f, roughness: 0.6, metalness: 0.1 }),
@@ -469,8 +649,8 @@ export function createMaterials(renderer) {
     barrelBand: std('barrelBand', { color: 0x2b2622, roughness: 0.5, metalness: 0.7 }),
     ceramic: std('ceramic', { color: 0x3f4b58, roughness: 0.25, metalness: 0.15 }),
     straw: std('straw', { color: 0xc7a565, roughness: 0.95 }),
-    bark: std('bark', { map: tex.noise, color: 0x4a392d, roughness: 0.95 }),
-    barkDark: std('barkDark', { color: 0x2c2620, roughness: 0.95 }),
+    bark: std('bark', { map: tex.noise, color: 0x4a392d, roughness: 0.95, normalMap: tex.nrmBark, roughnessMap: tex.rghStone, ...pbr({ normalScale: nScale(1.6) }) }),
+    barkDark: std('barkDark', { color: 0x2c2620, roughness: 0.95, normalMap: tex.nrmBark, ...pbr({ normalScale: nScale(1.5) }) }),
     bamboo: std('bamboo', { color: 0x6f843f, roughness: 0.6, metalness: 0.0 }),
     /* misc */
     tex,

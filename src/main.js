@@ -3,9 +3,12 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { createMaterials } from './materials.js';
 import { createCharacterMaterials } from './rig.js';
 import { buildWorld, pathX, terrainHeight, groundHeight } from './world.js';
+import { loadShowcaseModels } from './models.js';
 import { HUD } from './hud.js';
 import { VFX, createEmberBarrier } from './vfx.js';
 import { AudioEngine } from './audio.js';
@@ -17,6 +20,47 @@ import { clamp, damp, dampAngle, circleHitsAny } from './utils.js';
 const $ = (id) => document.getElementById(id);
 const rnd = (a, b) => a + Math.random() * (b - a);
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+/* Display-referred cinematic grade: teal shadows, warm highlights, gentle
+   contrast, radial chromatic aberration, vignette and animated film grain. */
+const ColorGradeShader = {
+  name: 'KuroganeColorGrade',
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uResolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */`
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: /* glsl */`
+    precision highp float;
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform vec2 uResolution;
+    varying vec2 vUv;
+    void main() {
+      vec2 c = vUv - 0.5;
+      float r2 = dot(c, c);
+      vec2 ca = c * r2 * 0.016;
+      vec3 col;
+      col.r = texture2D(tDiffuse, vUv + ca).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, vUv - ca).b;
+      float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
+      col = mix(col, col * vec3(0.92, 1.0, 1.11), smoothstep(0.38, 0.0, l) * 0.34);
+      col = mix(col, col * vec3(1.07, 1.0, 0.91), smoothstep(0.52, 1.0, l) * 0.30);
+      col = (col - 0.5) * 1.045 + 0.5;
+      float vig = smoothstep(1.02, 0.26, length(c * vec2(1.0, 0.92)));
+      col *= mix(0.68, 1.0, vig);
+      vec2 gp = gl_FragCoord.xy / max(uResolution, vec2(1.0)) * uResolution;
+      float grain = fract(sin(dot(gp + vec2(uTime * 61.7, uTime * 37.3), vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+      col += grain * (0.030 + 0.030 * (1.0 - l));
+      gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+    }
+  `,
+};
 
 const BARRIER_Z = -53.6;
 const ZERO_MOVE = { x: 0, z: 0, sprint: false };
@@ -86,6 +130,12 @@ async function boot() {
   hud.setLoading(34, 'Raising the black gates of Kurogane-machi…');
   await nextFrame();
   const world = buildWorld(scene, renderer, mats);
+
+  hud.setLoading(58, 'Waking the gate guardians…');
+  await nextFrame();
+  await loadShowcaseModels(scene, world, (p) => {
+    hud.setLoading(58 + Math.round(p * 12), 'Waking the gate guardians…');
+  });
 
   hud.setLoading(72, 'Summoning the Shadow Clan…');
   await nextFrame();
@@ -846,7 +896,11 @@ async function boot() {
   /*  RENDER PIPELINE                                                 */
   /* ---------------------------------------------------------------- */
   let composer = null;
-  if (!isSoftware && !isTouch) {
+  let gradePass = null, fxaaPass = null;
+  // Software rasterizers skip the post stack by default (bloom is expensive),
+  // but ?postfx lets automation exercise the full pipeline.
+  const allowPost = !isTouch && (!isSoftware || /[?&]postfx\b/.test(window.location.search));
+  if (allowPost) {
     try {
       composer = new EffectComposer(renderer);
       composer.setPixelRatio(renderer.getPixelRatio());
@@ -855,12 +909,21 @@ async function boot() {
       const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.42, 0.62, 0.86);
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
+      gradePass = new ShaderPass(ColorGradeShader);
+      composer.addPass(gradePass);
+      fxaaPass = new ShaderPass(FXAAShader);
+      composer.addPass(fxaaPass);
     } catch (err) {
       console.warn('[postfx] falling back to direct render', err);
-      composer = null;
+      composer = null; gradePass = null; fxaaPass = null;
     }
   }
-  const render = () => { if (composer) composer.render(); else renderer.render(scene, camera); };
+  const render = () => {
+    if (composer) {
+      if (gradePass) gradePass.uniforms.uTime.value = timeNow;
+      composer.render();
+    } else renderer.render(scene, camera);
+  };
 
   function onResize() {
     const w = window.innerWidth, h = window.innerHeight;
@@ -871,6 +934,11 @@ async function boot() {
     if (composer) {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(w, h);
+    }
+    if (fxaaPass) {
+      const pr = renderer.getPixelRatio();
+      fxaaPass.material.uniforms.resolution.value.set(1 / Math.max(1, w * pr), 1 / Math.max(1, h * pr));
+      if (gradePass) gradePass.uniforms.uResolution.value.set(w * pr, h * pr);
     }
     vfx.setViewport(h * renderer.getPixelRatio(), camera.fov);
     hud.updateRotateHint(!!(isTouch && h > w && w < 820));
@@ -903,9 +971,9 @@ async function boot() {
       for (const en of game.enemies) en.update(realDt);
       boss.update(realDt);
       vfx.update(realDt, timeNow);
-      world.update(realDt, timeNow, player.pos, camera);
       barrier.update(realDt, timeNow, game.barrierStrength);
       titleCamera(timeNow);
+      world.update(realDt, timeNow, player.pos, camera);
       render();
       return;
     }
