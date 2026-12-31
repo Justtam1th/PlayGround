@@ -1,0 +1,21 @@
+{
+  "name": "ashfall-after-hours",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "ASHFALL: AFTER HOURS — a cinematic open-world crime action game built with Three.js",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 3000",
+    "build": "vite build --base ./",
+    "preview": "vite preview --host 0.0.0.0 --port 3000"
+  },
+  "dependencies": {
+    "@fontsource/bebas-neue": "^6.0.1",
+    "@fontsource/inter": "^6.0.2",
+    "@fontsource/rajdhani": "^6.0.0",
+    "three": "^0.180.0"
+  },
+  "devDependencies": {
+    "vite": "^7.1.0"
+  }
+}
