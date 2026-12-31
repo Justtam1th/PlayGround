@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { mulberry32, randRange, addMesh, addBeam, StaticBatch, mergeGeometryList } from './utils.js';
 import { G } from './architecture.js';
-import { terrainHeight, pathX } from './terrain.js';
+import { terrainHeight, pathX, groundHeight } from './terrain.js';
+import { poissonDiskSampling } from './sampling.js';
+import { growLSystem } from './lsystem.js';
 
 const _dummy = new THREE.Object3D();
 const _col = new THREE.Color();
@@ -50,14 +52,15 @@ export function buildNobori(scene, mats, timeUniform, o) {
 }
 
 /* ================================================================== */
-/*  SAKURA TREES — hand-built branching trunks + instanced blossom     */
+/*  SAKURA TREES — stochastic L-system crowns + instanced blossom      */
+/*  Trunk hand-sculpted; every crown is grown by a 3D L-system with    */
+/*  weighted production rules so each tree branches differently.       */
 /* ================================================================== */
 export function buildSakura(scene, batch, mats, blossoms, x, z, { scale = 1, seed = 1, lean = 0 } = {}) {
   const rng = mulberry32(seed * 977 + 13);
   const ground = terrainHeight(x, z);
   const g = new THREE.Group(); g.position.set(x, ground, z);
   const barkMat = mats.bark;
-  const tips = [];
   const start = new THREE.Vector3(0, -0.3, 0);
   const trunkEnd = new THREE.Vector3(lean * 0.9 + (rng() - 0.5) * 0.25, 2.9 * scale, (rng() - 0.5) * 0.3);
   addBeam(g, barkMat, start, trunkEnd, 0.46 * scale, 0.3 * scale, 8, true);
@@ -68,48 +71,62 @@ export function buildSakura(scene, batch, mats, blossoms, x, z, { scale = 1, see
     const p1 = new THREE.Vector3(Math.cos(a) * 0.95 * scale, -0.15, Math.sin(a) * 0.95 * scale);
     addBeam(g, barkMat, p0, p1, 0.2 * scale, 0.08 * scale, 6, false);
   }
-  function grow(p0, dir, len, rad, depth) {
-    const bend = new THREE.Vector3((rng() - 0.5) * 0.25, 0.05 + rng() * 0.12, (rng() - 0.5) * 0.25);
-    const p1 = p0.clone().addScaledVector(dir, len * 0.55).addScaledVector(bend, len * 0.22);
-    const p2 = p0.clone().addScaledVector(dir, len).add(new THREE.Vector3(bend.x * len * 0.45, -Math.abs(bend.y) * len * 0.15, bend.z * len * 0.45));
-    addBeam(g, barkMat, p0, p1, rad, rad * 0.8, 6, true);
-    addBeam(g, barkMat, p1, p2, rad * 0.8, rad * 0.58, 6, true);
-    if (depth <= 0) {
-      tips.push(p2.clone()); tips.push(p1.clone().addScaledVector(dir, len * 0.2));
-      return;
-    }
-    if (depth === 1) tips.push(p2.clone());
-    const n = depth >= 2 ? 3 : 2;
-    for (let i = 0; i < n; i++) {
-      const ang = (i / n) * Math.PI * 2 + rng() * 1.5;
-      const spread = 0.5 + rng() * 0.4;
-      const nd = dir.clone().multiplyScalar(0.58).add(new THREE.Vector3(Math.cos(ang) * spread, 0.4 + rng() * 0.35, Math.sin(ang) * spread)).normalize();
-      grow(p2, nd, len * (0.66 + rng() * 0.1), rad * 0.62, depth - 1);
-    }
-  }
-  // main crown limbs
-  const limbs = 5;
-  for (let i = 0; i < limbs; i++) {
-    const ang = (i / limbs) * Math.PI * 2 + rng() * 0.7;
-    const dir = new THREE.Vector3(Math.cos(ang) * (0.7 + rng() * 0.3), 0.5 + rng() * 0.28, Math.sin(ang) * (0.7 + rng() * 0.3)).normalize();
-    grow(trunkEnd, dir, (2.2 + rng() * 0.7) * scale, 0.23 * scale, 3);
-  }
-  // terminal leader
-  grow(trunkEnd, new THREE.Vector3((rng() - 0.5) * 0.2, 1, (rng() - 0.5) * 0.2).normalize(), 2.0 * scale, 0.22 * scale, 2);
 
-  // blossoms — clusters around branch tips and a soft dome filler
-  const canopyCenter = new THREE.Vector3(lean * 0.6, 5.0 * scale, 0);
-  for (const t of tips) {
-    for (let k = 0; k < 3; k++) {
-      const p = t.clone().add(new THREE.Vector3((rng() - 0.5) * 1.2, (rng() - 0.5) * 0.9 + 0.15, (rng() - 0.5) * 1.2));
-      blossoms.push({ p: new THREE.Vector3(x + p.x, ground + p.y, z + p.z), s: (0.62 + rng() * 0.68) * scale, ry: rng() * 6.28, tone: rng() });
+  /* ---- L-system crown ------------------------------------------- */
+  // Axiom opens three boughs and a leader; each rule draws a tapered
+  // segment then forks into two or three daughter boughs.
+  const ls = growLSystem({
+    axiom: '[+A][-A][/^A]A',
+    rules: {
+      A: [
+        [0.36, 'F[+A][-A]'],
+        [0.34, 'F[+A][-A][/^A]'],
+        [0.30, 'F[+A][-A][&A]'],
+      ],
+    },
+    iterations: 5,
+    start: trunkEnd,
+    dir: new THREE.Vector3(0, 1, 0),
+    length: 1.02 * scale,
+    radius: 0.22 * scale,
+    lengthDecay: 0.75,
+    radiusDecay: 0.71,
+    angle: 0.52,
+    angleJitter: 0.5,
+    jitter: 0.2,
+    tropism: new THREE.Vector3(lean * 0.35, 0.55, 0),
+    tropismStrength: 0.055,
+    minRadius: 0.013,
+    tipGen: 5,
+    rng,
+    maxSegments: 420,
+  });
+  for (const s of ls.segments) addBeam(g, barkMat, s.a, s.b, s.r0, s.r1, s.r0 > 0.075 * scale ? 6 : 4, s.r0 > 0.04 * scale);
+
+  /* ---- blossom clusters at L-system tips ------------------------ */
+  for (const tip of ls.tips) {
+    const n = 2 + (rng() < 0.45 ? 1 : 0);
+    for (let k = 0; k < n; k++) {
+      const p = tip.p.clone().add(new THREE.Vector3((rng() - 0.5) * 1.15, (rng() - 0.5) * 0.85 + 0.15, (rng() - 0.5) * 1.15));
+      blossoms.push({ p: new THREE.Vector3(x + p.x, ground + p.y, z + p.z), s: (0.58 + rng() * 0.62) * scale, ry: rng() * 6.28, tone: rng() });
     }
   }
-  const filler = Math.round(30 * scale);
-  for (let i = 0; i < filler; i++) {
-    const a = rng() * Math.PI * 2, r = Math.sqrt(rng()) * 3.2 * scale;
-    const p = new THREE.Vector3(canopyCenter.x + Math.cos(a) * r, canopyCenter.y + (rng() - 0.35) * 2.0 * scale - r * 0.12, canopyCenter.z + Math.sin(a) * r);
-    blossoms.push({ p: new THREE.Vector3(x + p.x, ground + p.y, z + p.z), s: (0.55 + rng() * 0.6) * scale, ry: rng() * 6.28, tone: rng() });
+  // dome filler — Poisson-disk sampled so the crown has even volume
+  const cc = new THREE.Vector3(lean * 0.5 + (rng() - 0.5) * 0.3, 5.15 * scale, 0);
+  const rx = 3.35 * scale, rz = 3.1 * scale;
+  const fillerPts = poissonDiskSampling({
+    x0: cc.x - rx, x1: cc.x + rx, z0: cc.z - rz, z1: cc.z + rz,
+    radius: 0.68 * scale, k: 10, rng, maxPoints: 46,
+    reject: (px, pz) => {
+      const ux = (px - cc.x) / rx, uz = (pz - cc.z) / rz;
+      return ux * ux + uz * uz > 1;
+    },
+  });
+  for (const [fx, fz] of fillerPts) {
+    const ux = (fx - cc.x) / rx, uz = (fz - cc.z) / rz;
+    const dome = 1 - (ux * ux + uz * uz);
+    const fy = cc.y + dome * 0.9 * scale + (rng() - 0.5) * 1.5 * scale;
+    blossoms.push({ p: new THREE.Vector3(x + fx, ground + fy, z + fz), s: (0.55 + rng() * 0.58) * scale, ry: rng() * 6.28, tone: rng() });
   }
   batch.consume(g);
 }
@@ -158,26 +175,56 @@ export function buildPine(scene, batch, mats, pads, x, z, { scale = 1, seed = 1 
 /* ================================================================== */
 /*  INSTANCED CANOPY BUILDS                                            */
 /* ================================================================== */
-export function buildCanopyInstances(scene, blossoms, pads) {
-  // --- sakura blossoms ---
-  const bGeo = new THREE.IcosahedronGeometry(0.62, 1);
-  // organic lumpiness
-  const bp = bGeo.attributes.position;
-  const rng = mulberry32(909);
-  for (let i = 0; i < bp.count; i++) {
-    const k = 0.82 + rng() * 0.36;
-    bp.setXYZ(i, bp.getX(i) * k, bp.getY(i) * k * 0.85, bp.getZ(i) * k);
+/** Three crossed alpha-cut quads = a volumetric blossom puff when instanced. */
+function makeBlossomClusterGeo(half = 0.72) {
+  const pos = [], uv = [], nor = [], idx = [];
+  let v = 0;
+  const quads = [
+    { ry: 0.0, rx: 0.0 },
+    { ry: Math.PI / 3, rx: 0.42 },
+    { ry: -Math.PI / 3, rx: -0.36 },
+  ];
+  for (const q of quads) {
+    const c = Math.cos(q.ry), s = Math.sin(q.ry), cx = Math.cos(q.rx), sx = Math.sin(q.rx);
+    const corners = [[-half, -half], [half, -half], [half, half], [-half, half]];
+    for (const [lx, ly] of corners) {
+      const py = ly * cx, pz0 = ly * sx;
+      const px = lx * c + pz0 * s;
+      const pz = -lx * s + pz0 * c;
+      pos.push(px, py, pz);
+      uv.push(lx / (2 * half) + 0.5, ly / (2 * half) + 0.5);
+      nor.push(px * 0.4, 0.85, pz * 0.4);
+    }
+    idx.push(v, v + 1, v + 2, v, v + 2, v + 3);
+    v += 4;
   }
-  bGeo.computeVertexNormals();
-  const bMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.88, metalness: 0, flatShading: true, emissive: 0x3d1524, emissiveIntensity: 0.28, envMapIntensity: 0.35 });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setIndex(idx);
+  g.normalizeNormals();
+  return g;
+}
+
+export function buildCanopyInstances(scene, blossoms, pads, mats) {
+  // --- sakura blossoms: alpha-cut flower clusters on crossed cards ----
+  const bGeo = makeBlossomClusterGeo(0.72);
+  const bMat = new THREE.MeshStandardMaterial({
+    map: mats?.tex?.blossomCard || null,
+    color: 0xffffff, roughness: 0.9, metalness: 0,
+    alphaTest: mats?.tex?.blossomCard ? 0.34 : 0,
+    side: THREE.DoubleSide,
+    emissive: 0x3d1524, emissiveIntensity: 0.16, envMapIntensity: 0.35,
+  });
   bMat.name = 'sakura_blossom';
   const bm = new THREE.InstancedMesh(bGeo, bMat, blossoms.length);
-  const palette = [0xffc6da, 0xffb0cc, 0xffd9e6, 0xf28fb4, 0xffe3ec, 0xe780a9].map((h) => new THREE.Color(h));
+  // near-white tints keep the painted petals readable while adding variety
+  const palette = [0xffffff, 0xfff1f6, 0xffe4ee, 0xffd7e5, 0xfff6fa, 0xffcfe0].map((h) => new THREE.Color(h));
   blossoms.forEach((b, i) => {
     _dummy.position.copy(b.p); _dummy.rotation.set(b.ry * 0.3, b.ry, b.ry * 0.2);
     _dummy.scale.setScalar(b.s); _dummy.updateMatrix(); bm.setMatrixAt(i, _dummy.matrix);
     _col.copy(palette[Math.floor(b.tone * palette.length) % palette.length]);
-    // slightly lighter at the top of the tree
     _col.offsetHSL(0, 0, 0.02 * Math.sin(i * 1.3));
     bm.setColorAt(i, _col);
   });
@@ -263,17 +310,24 @@ export function buildGrass(scene, timeUniform, count = 3200) {
   im.name = 'grass (instanced)';
   im.receiveShadow = true; im.castShadow = false;
   const palette = [0x728446, 0x8b8c4e, 0x5c7039, 0xa08a51, 0x667c40, 0x969455].map((h) => new THREE.Color(h));
-  let n = 0, guard = 0;
-  while (n < count && guard < count * 8) {
-    guard++;
-    const z = randRange(rng, 16.5, 106);
-    const x = randRange(rng, -40, 40);
-    const px = pathX(Math.min(z, 98));
-    const dp = Math.abs(x - px);
-    if (z > 15 && dp < 2.75) continue; // clear the stone path
-    if (z < 21 && Math.abs(x) < 35.5) continue; // town floor
-    // denser near the path edges, sparser far away
-    if (rng() > 1.0 - Math.min(0.72, dp * 0.06)) continue;
+  // Blue-noise (Poisson disk) distribution: even coverage without clumps,
+  // denser near the path shoulders and thinning out on the far slopes.
+  const candidates = poissonDiskSampling({
+    x0: -42, z0: 16.5, x1: 42, z1: 108, radius: 0.58, k: 12, rng, maxPoints: 9200,
+    reject: (x, z) => {
+      const dp = Math.abs(x - pathX(Math.min(z, 98)));
+      if (dp < 2.75) return true; // keep the stone path clear
+      if (z < 21 && Math.abs(x) < 35.5) return true; // town floor
+      return false;
+    },
+  });
+  let n = 0;
+  for (const [x, z] of candidates) {
+    if (n >= count) break;
+    const dp = Math.abs(x - pathX(Math.min(z, 98)));
+    // density falloff: lush at the path edge, sparser into the hills
+    const density = dp < 6 ? 0.92 : dp < 13 ? 0.58 : 0.34;
+    if (rng() > density) continue;
     const y = terrainHeight(x, z);
     _dummy.position.set(x, y + 0.01, z);
     _dummy.rotation.set(0, rng() * 6.28, 0);
@@ -348,17 +402,22 @@ export function buildRocks(scene, count = 170) {
   mat.name = 'rocks';
   const im = new THREE.InstancedMesh(geo, mat, count);
   const cols = [0x79766f, 0x65625d, 0x8a857c, 0x6f735f, 0x585650, 0x777162].map((h) => new THREE.Color(h));
-  let n = 0, guard = 0;
-  while (n < count && guard < count * 10) {
-    guard++;
-    const z = randRange(rng, 19, 104), x = randRange(rng, -42, 42);
-    const dxp = Math.abs(x - pathX(Math.min(z, 98)));
-    if (z > 15 && dxp < 3.1) continue;
-    if (z < 21 && Math.abs(x) < 35) continue;
-    const nearPath = dxp < 7;
-    if (!nearPath && rng() < 0.45) continue;
+  // Poisson-disk scatter for boulders and scree along the hillside
+  const candidates = poissonDiskSampling({
+    x0: -42, z0: 19, x1: 42, z1: 104, radius: 1.35, k: 14, rng, maxPoints: 920,
+    reject: (x, z) => {
+      if (Math.abs(x - pathX(Math.min(z, 98))) < 3.1) return true;
+      if (z < 21 && Math.abs(x) < 35) return true;
+      return false;
+    },
+  });
+  let n = 0;
+  for (const [x, z] of candidates) {
+    if (n >= count) break;
+    const nearPath = Math.abs(x - pathX(Math.min(z, 98))) < 8;
+    if (!nearPath && rng() < 0.4) continue;
     const y = terrainHeight(x, z);
-    const s = 0.25 + rng() * (nearPath ? 0.55 : 1.35);
+    const s = 0.25 + rng() * (nearPath ? 0.6 : 1.45);
     _dummy.position.set(x, y + s * 0.15, z);
     _dummy.rotation.set(rng() * 0.7, rng() * 6.28, rng() * 0.7);
     _dummy.scale.set(s * (0.8 + rng() * 0.6), s * (0.6 + rng() * 0.55), s * (0.8 + rng() * 0.5));
@@ -406,6 +465,63 @@ export function createPetals(scene, mats, count = 360) {
       if (rx > 27) p.x -= 54; else if (rx < -27) p.x += 54;
       if (rz > 27) p.z -= 54; else if (rz < -27) p.z += 54;
       if (ry < 0) p.y += 16; else if (ry > 17) p.y -= 16;
+      _dummy.position.set(p.x, p.y, p.z);
+      _dummy.rotation.set(p.rx, p.ry, p.rz);
+      _dummy.scale.setScalar(p.s);
+      _dummy.updateMatrix();
+      im.setMatrixAt(i, _dummy.matrix);
+    }
+    im.instanceMatrix.needsUpdate = true;
+  }
+  return { im, update };
+}
+
+/* ================================================================== */
+/*  AUTUMN LEAVES — tumbling maple leaves caught in the updraft        */
+/* ================================================================== */
+export function createLeafParticles(scene, mats, count = 160) {
+  const rng = mulberry32(4242);
+  const geo = new THREE.PlaneGeometry(0.24, 0.24);
+  const mat = new THREE.MeshBasicMaterial({
+    map: mats.tex.leaf, color: 0xffffff, transparent: true, alphaTest: 0.28,
+    side: THREE.DoubleSide, depthWrite: false,
+  });
+  mat.name = 'autumn_leaves';
+  const im = new THREE.InstancedMesh(geo, mat, count);
+  im.frustumCulled = false; im.renderOrder = 6; im.name = 'leaves (instanced)';
+  im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const palette = [0xe7b25a, 0xd07a34, 0xb9482a, 0xc99a3e, 0x9a4a26, 0xe2c05a, 0xc26a2e].map((h) => new THREE.Color(h));
+  const state = [];
+  for (let i = 0; i < count; i++) {
+    state.push({
+      x: (rng() - 0.5) * 62, y: 0.4 + rng() * 14, z: (rng() - 0.5) * 62,
+      rx: rng() * 6.28, ry: rng() * 6.28, rz: rng() * 6.28,
+      sx: (rng() - 0.5) * 4.6, sy: (rng() - 0.5) * 3.2, sz: (rng() - 0.5) * 4.2,
+      fall: 0.42 + rng() * 0.55, gust: 0.8 + rng() * 1.6, ph: rng() * 6.28,
+      s: 0.7 + rng() * 0.9, floor: 0,
+    });
+    _col.copy(palette[Math.floor(rng() * palette.length)]);
+    im.setColorAt(i, _col);
+  }
+  im.instanceColor.needsUpdate = true;
+  scene.add(im);
+  const center = new THREE.Vector3();
+  function update(dt, time, focus) {
+    if (dt <= 0) return;
+    center.copy(focus);
+    // a slowly meandering gust field pushes leaves across the valley
+    const gustX = 1.25 + 0.9 * Math.sin(time * 0.23) + 0.35 * Math.sin(time * 0.71 + 1.2);
+    const gustZ = -0.55 + 0.55 * Math.cos(time * 0.19 + 0.6);
+    for (let i = 0; i < count; i++) {
+      const p = state[i];
+      p.y -= p.fall * dt;
+      p.x += (gustX * p.gust * 0.55 + Math.sin(time * 1.3 + p.ph) * 0.7 + Math.sin(time * 0.42 + p.ph * 2.1) * 0.45) * dt;
+      p.z += (gustZ * p.gust * 0.55 + Math.cos(time * 1.05 + p.ph * 1.4) * 0.6) * dt;
+      p.rx += p.sx * dt; p.ry += p.sy * dt; p.rz += p.sz * dt;
+      let rxp = p.x - center.x, rzp = p.z - center.z, ryp = p.y - (center.y - 2.0);
+      if (rxp > 31) p.x -= 62; else if (rxp < -31) p.x += 62;
+      if (rzp > 31) p.z -= 62; else if (rzp < -31) p.z += 62;
+      if (ryp < -1) p.y += 16; else if (ryp > 15) p.y -= 16;
       _dummy.position.set(p.x, p.y, p.z);
       _dummy.rotation.set(p.rx, p.ry, p.rz);
       _dummy.scale.setScalar(p.s);

@@ -385,6 +385,7 @@ html, body {
 }
 .tc-col span { margin-left: 4px; }
 .title-foot { margin-top: 18px; font: 500 12px/1.4 var(--ui); letter-spacing: 0.08em; color: #a9967c; text-shadow: 0 1px 4px #000; }
+.title-credits { margin-top: 8px; font: 500 10px/1.45 var(--ui); letter-spacing: 0.05em; color: #8d7c67; opacity: 0.85; text-shadow: 0 1px 3px #000; }
 
 .panel {
   position: relative; width: min(620px, 92vw); max-height: 92vh; overflow: auto; padding: 34px 40px 32px; text-align: center;
@@ -454,7 +455,7 @@ html, body {
   .combo-num { font-size: 42px; } .combo-label { font-size: 10px; }
   #stage-card { top: 30%; }
   .title-controls { display: none; }
-  .title-foot { display: none; }
+  .title-foot, .title-credits { display: none; }
   .title-lore { font-size: 14px; max-width: 560px; }
   .title-actions { margin-top: 22px; }
   .ft { font-size: 18px; } .ft.crit { font-size: 24px; } .ft.special { font-size: 25px; }
@@ -463,7 +464,7 @@ html, body {
   .title-lore { display: none; }
   .title-jp { font-size: 52px; } .title-en { font-size: 32px; }
   .title-controls { display: none; }
-  .title-foot { display: none; }
+  .title-foot, .title-credits { display: none; }
   .title-kicker { display: none; }
   .title-main { margin-top: 0; }
   .title-sub { margin-top: 8px; }

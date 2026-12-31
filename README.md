@@ -16,3 +16,10 @@
 - 👤 [Explore the creator's projects](https://go.ondev.store/Justtam1th).
 - 🌍 [Create with OMGithub](https://go.ondev.store/).
 <!-- omgithub:readme:end -->
+
+## Third-party assets
+
+Three CC-BY Sketchfab props (torii gate, stone lantern, samurai armour) live in
+`assets/models/`. See [`assets/models/CREDITS.md`](assets/models/CREDITS.md) for
+authors, sources and license details. All other models, textures and audio are
+generated procedurally at runtime.
